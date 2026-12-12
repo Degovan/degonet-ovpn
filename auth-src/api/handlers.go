@@ -3,8 +3,10 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,47 +29,6 @@ func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"status":  "ok",
-	})
-}
-
-func (h *Handler) AuthUser(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"success": false,
-			"error":   "invalid JSON body",
-		})
-		return
-	}
-
-	user, found, err := h.Auth.Login(req.Username, req.Password)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{
-			"success": false,
-			"error":   "internal error",
-		})
-		return
-	}
-	if user == nil || !found {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{
-			"success": false,
-			"error":   "invalid credentials",
-		})
-		return
-	}
-
-	h.CCD.Create(user)
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"success": true,
-		"user": map[string]any{
-			"username": user.Username,
-			"ip":       user.IP,
-			"netmask":  user.Netmask,
-		},
 	})
 }
 
@@ -119,8 +80,12 @@ func (h *Handler) AddUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Password == "" {
-		req.Password = req.Username
+	if msg := validatePassword(req.Password); msg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"success": false,
+			"error":   msg,
+		})
+		return
 	}
 	if req.Netmask == "" {
 		req.Netmask = "255.255.255.0"
@@ -195,6 +160,12 @@ func (h *Handler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 
 	h.CCD.Delete(username)
 
+	// Akun yang dicabut tidak boleh tetap tersambung sampai router reconnect.
+	// Akun sudah terhapus, jadi login ulang ditolak hook auth.
+	if !h.killSession(w, username, "user deleted") {
+		return
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 	})
@@ -222,6 +193,15 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 			"error":   msg,
 		})
 		return
+	}
+	if req.Password != "" {
+		if msg := validatePassword(req.Password); msg != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"success": false,
+				"error":   msg,
+			})
+			return
+		}
 	}
 
 	existing, _ := h.Auth.FindByUsername(username)
@@ -256,6 +236,14 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	// CCD.Create tidak menimpa file lama, jadi hapus dulu supaya IP/netmask baru terpakai.
 	h.CCD.Delete(username)
 	h.CCD.Create(user)
+
+	// Password baru harus langsung berlaku, dan IP baru hanya terpakai setelah
+	// konek ulang: putus sesi aktif agar router login ulang.
+	if req.Password != "" || user.IP != existing.IP || user.Netmask != existing.Netmask {
+		if !h.killSession(w, username, "user updated") {
+			return
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
@@ -367,4 +355,38 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(data)
+}
+
+// killSession memutus sesi aktif username lewat management OpenVPN. User yang
+// tidak sedang tersambung bukan galat. Jika gagal, jawaban 502 sudah ditulis
+// dan fungsi mengembalikan false.
+func (h *Handler) killSession(w http.ResponseWriter, username, done string) bool {
+	err := h.Mgmt.Kill(username)
+	if err == nil || errors.Is(err, ErrClientNotFound) {
+		return true
+	}
+	log.Printf("kill session %s failed: %v", username, err)
+	writeJSON(w, http.StatusBadGateway, map[string]any{
+		"success": false,
+		"error":   done + ", but the active session could not be disconnected; kick it manually",
+	})
+	return false
+}
+
+// minPasswordLength sama dengan panjang password yang dibuat Degonet
+// (Str::password(8)).
+const minPasswordLength = 8
+
+// validatePassword: password wajib; tidak ada lagi password bawaan sama
+// dengan username.
+func validatePassword(password string) string {
+	switch {
+	case password == "":
+		return "password is required"
+	case len(password) < minPasswordLength:
+		return "password must be at least 8 characters"
+	case strings.ContainsAny(password, "\r\n"):
+		return "password must not contain line breaks"
+	}
+	return ""
 }

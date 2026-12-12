@@ -133,9 +133,9 @@ api_key_status() {
   local key
   key="$(env_get API_KEY)"
   if [[ -z "${key}" ]]; then
-    printf '%sBELUM DISET%s (container akan memakai "changeme")' "${C_RED}" "${C_RESET}"
+    printf '%sBELUM DISET%s (container tidak mau start)' "${C_RED}" "${C_RESET}"
   elif [[ "${key}" == "changeme" ]]; then
-    printf '%schangeme%s (ganti!)' "${C_RED}" "${C_RESET}"
+    printf '%schangeme%s (ditolak; ganti!)' "${C_RED}" "${C_RESET}"
   else
     printf '%sterset%s (%s)' "${C_GREEN}" "${C_RESET}" "$(mask "${key}")"
   fi
@@ -234,7 +234,7 @@ check_secret_before_start() {
   local key
   key="$(env_get API_KEY)"
   if [[ -z "${key}" || "${key}" == "changeme" ]] && [[ -z "${API_KEY:-}" ]]; then
-    warn "API secret belum diset; API akan memakai 'changeme'."
+    warn "API secret belum diset atau masih 'changeme'; container tidak mau start tanpa secret acak."
     if [[ -t 0 ]] && confirm "Generate secret acak sekarang?" y; then
       key="$(generate_secret)"
       env_set API_KEY "${key}"
@@ -244,10 +244,47 @@ check_secret_before_start() {
   fi
 }
 
+# Image lama membuat CA dan sertifikat server saat build (di dalam image).
+# Sebelum image baru dipakai, salin sekali dari container lama ke volume
+# openvpn_certs agar CA tetap sama. Volume yang sudah ada tidak disentuh.
+preserve_certs() {
+  local project volume tmp image
+  [[ "$(container_state)" == "tidak ada" ]] && return 0
+  project="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "${CONTAINER}" 2>/dev/null || true)"
+  [[ -n "${project}" ]] || return 0
+  volume="${project}_openvpn_certs"
+  if docker volume inspect "${volume}" >/dev/null 2>&1; then
+    return 0
+  fi
+  tmp="$(mktemp -d)"
+  if ! docker cp "${CONTAINER}:/etc/openvpn/certs/." "${tmp}/" >/dev/null 2>&1 || [[ ! -s "${tmp}/ca.crt" ]]; then
+    warn "Container lama tidak punya /etc/openvpn/certs/ca.crt; container baru akan membuat CA baru."
+    rm -rf "${tmp}"
+    return 0
+  fi
+  info "Memindahkan CA dan sertifikat server dari container lama ke volume ${volume}..."
+  image="$(docker inspect -f '{{.Image}}' "${CONTAINER}")"
+  docker volume create \
+    --label "com.docker.compose.project=${project}" \
+    --label "com.docker.compose.volume=openvpn_certs" \
+    "${volume}" >/dev/null || { rm -rf "${tmp}"; return 1; }
+  if ! docker run --rm --entrypoint sh -v "${volume}:/dst" -v "${tmp}:/src:ro" "${image}" \
+    -c 'cp -a /src/. /dst/ && chmod 700 /dst && chmod 600 /dst/*.key'; then
+    rm -rf "${tmp}"
+    docker volume rm "${volume}" >/dev/null 2>&1 || true
+    error "Gagal menyalin sertifikat lama ke volume."
+    return 1
+  fi
+  rm -rf "${tmp}"
+  success "CA lama dipertahankan di volume ${volume}."
+  warn "ca.key ikut tersalin; pindahkan ke penyimpanan offline (lihat README)."
+}
+
 cmd_up() {
   require_docker || return 1
   ensure_network || return 1
   check_secret_before_start
+  preserve_certs || return 1
   info "Menjalankan container..."
   compose up -d && success "Container berjalan."
 }
@@ -256,6 +293,7 @@ cmd_rebuild() {
   require_docker || return 1
   ensure_network || return 1
   check_secret_before_start
+  preserve_certs || return 1
   local args=(build)
   if [[ "${1:-}" == "--no-cache" ]] || { [[ -n "${MENU_MODE:-}" ]] && confirm "Build tanpa cache (lebih lama)?" n; }; then
     args+=(--no-cache)
@@ -336,17 +374,14 @@ cmd_user_add() {
   local username ip password netmask
   read -r -p "Username: " username || return 1
   read -r -p "IP (contoh 10.8.0.10): " ip || return 1
-  read -r -s -p "Password (kosong = sama dengan username): " password || return 1
+  read -r -s -p "Password (wajib, minimal 8 karakter): " password || return 1
   echo
   read -r -p "Netmask (kosong = default): " netmask || return 1
-  if [[ -z "${username}" || -z "${ip}" ]]; then
-    error "Username dan IP wajib diisi."
+  if [[ -z "${username}" || -z "${ip}" || -z "${password}" ]]; then
+    error "Username, IP, dan password wajib diisi."
     return 1
   fi
-  local args=(add "${username}" "${ip}")
-  if [[ -n "${password}" || -n "${netmask}" ]]; then
-    args+=("${password:-${username}}")
-  fi
+  local args=(add "${username}" "${ip}" "${password}")
   [[ -n "${netmask}" ]] && args+=("${netmask}")
   auth_exec "${args[@]}"
 }
@@ -379,7 +414,7 @@ Konfigurasi:
 
 User VPN:
   users               Daftar user
-  user:add [username ip [password] [netmask]]
+  user:add [username ip password [netmask]]
   user:delete [username...] [-y]   Tanpa username: pilih banyak secara interaktif
 EOF
 }

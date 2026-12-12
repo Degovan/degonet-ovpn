@@ -13,7 +13,6 @@ func NewRouter(apiKey string, handler *Handler, web fs.FS) *chi.Mux {
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 
-	r.Post("/api/auth", handler.AuthUser)
 	r.Post("/api/login", handler.Login)
 	r.Post("/api/logout", handler.Logout)
 

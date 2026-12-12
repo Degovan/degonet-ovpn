@@ -10,6 +10,13 @@ type AuthOperations interface {
 	ListUsers() ([]User, error)
 }
 
+// SessionOperations memutus sesi OpenVPN aktif. Implementasinya
+// (api.Management) mengembalikan galat juga untuk user yang tidak tersambung;
+// DeleteCommand.NotConnected membedakannya.
+type SessionOperations interface {
+	Kill(username string) error
+}
+
 type CCDOperations interface {
 	Create(user *User) (bool, error)
 	Delete(username string) (bool, error)

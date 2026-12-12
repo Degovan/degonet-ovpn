@@ -649,7 +649,9 @@ function UserForm({ mode, user, online, suggestedIP, defaultNetmask, onClose, on
               type={showPass ? 'text' : 'password'}
               value={form.password}
               onInput={set('password')}
-              placeholder={isEdit ? 'Kosongkan jika tidak diubah' : 'Kosongkan = sama dengan username'}
+              placeholder={isEdit ? 'Kosongkan jika tidak diubah' : 'Minimal 8 karakter'}
+              required={!isEdit}
+              minLength={8}
               autoComplete="new-password"
             />
             <button

@@ -13,8 +13,12 @@ import (
 )
 
 type DeleteCommand struct {
-	Auth AuthOperations
-	CCD  CCDOperations
+	Auth     AuthOperations
+	CCD      CCDOperations
+	Sessions SessionOperations
+	// NotConnected melaporkan galat Kill untuk user yang memang tidak
+	// tersambung (bukan kegagalan).
+	NotConnected func(error) bool
 }
 
 func (c *DeleteCommand) Run(args []string) int {
@@ -124,14 +128,18 @@ func (c *DeleteCommand) deleteAll(usernames []string) int {
 
 	for _, username := range usernames {
 		dbStatus, ccdStatus := c.deleteOne(username)
-		if dbStatus != "dihapus" {
+		sessionStatus := "-"
+		if dbStatus == "dihapus" {
+			sessionStatus = c.killOne(username)
+		}
+		if dbStatus != "dihapus" || sessionStatus == "gagal diputus" {
 			failed++
 		}
-		rows = append(rows, output.Row{username, dbStatus, ccdStatus})
+		rows = append(rows, output.Row{username, dbStatus, ccdStatus, sessionStatus})
 	}
 
 	output.Header("Delete OpenVPN User")
-	output.TableWithHeaders([]string{"Username", "Status DB", "Status CCD"}, rows)
+	output.TableWithHeaders([]string{"Username", "Status DB", "Status CCD", "Sesi"}, rows)
 
 	deleted := len(usernames) - failed
 	if failed > 0 {
@@ -161,4 +169,22 @@ func (c *DeleteCommand) deleteOne(username string) (dbStatus, ccdStatus string) 
 		return "dihapus", "tidak ditemukan"
 	}
 	return "dihapus", "dihapus"
+}
+
+// killOne memutus sesi aktif user yang baru dihapus, supaya akun yang dicabut
+// tidak tetap tersambung sampai router reconnect.
+func (c *DeleteCommand) killOne(username string) string {
+	if c.Sessions == nil {
+		return "-"
+	}
+	err := c.Sessions.Kill(username)
+	switch {
+	case err == nil:
+		return "diputus"
+	case c.NotConnected != nil && c.NotConnected(err):
+		return "tidak tersambung"
+	default:
+		output.Warning(fmt.Sprintf("Sesi %s gagal diputus: %v. Putus manual dengan kick.", username, err))
+		return "gagal diputus"
+	}
 }
