@@ -10,24 +10,22 @@ import (
 )
 
 type AddCommand struct {
-	Auth     AuthOperations
-	CCD      CCDOperations
-	Netmask  string
+	Auth    AuthOperations
+	CCD     CCDOperations
+	Netmask string
 }
 
 func (c *AddCommand) Run(args []string) int {
-	if len(args) < 2 {
-		output.Error("Usage: auth add <username> <ip> [password] [netmask]")
-		fmt.Println("Contoh: auth add budi 10.8.0.10 rahasia 255.255.255.0")
+	if len(args) < 3 {
+		output.Error("Usage: auth add <username> <ip> <password> [netmask]")
+		fmt.Println("Contoh: auth add budi 10.8.0.10 R4hasiaPanjang 255.255.255.0")
+		fmt.Println("Password wajib (minimal 8 karakter); tidak ada lagi password bawaan sama dengan username.")
 		return 1
 	}
 
 	username := args[0]
 	ip := args[1]
-	password := ""
-	if len(args) > 2 {
-		password = args[2]
-	}
+	password := args[2]
 	netmask := c.Netmask
 	if len(args) > 3 {
 		netmask = args[3]
@@ -40,8 +38,9 @@ func (c *AddCommand) Run(args []string) int {
 		return 1
 	}
 
-	if password == "" {
-		password = username
+	if len(password) < MinPasswordLength {
+		output.Error(fmt.Sprintf("Password minimal %d karakter.", MinPasswordLength))
+		return 1
 	}
 
 	existingUser, _ := c.Auth.FindByUsername(username)
@@ -88,7 +87,7 @@ func validateAdd(username, ip, netmask string) []string {
 	var errs []string
 
 	if username == "" || ip == "" {
-		return []string{fmt.Sprintf("Usage: %s add <username> <ip> [password] [netmask]", os.Args[0])}
+		return []string{fmt.Sprintf("Usage: %s add <username> <ip> <password> [netmask]", os.Args[0])}
 	}
 
 	if !isValidIPv4(ip) {
@@ -104,3 +103,6 @@ func isValidIPv4(value string) bool {
 	ip := net.ParseIP(strings.TrimSpace(value))
 	return ip != nil && ip.To4() != nil
 }
+
+// MinPasswordLength sama dengan panjang password yang dibuat Degonet.
+const MinPasswordLength = 8
